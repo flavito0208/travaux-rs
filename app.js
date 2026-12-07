@@ -3,7 +3,7 @@
    Données : serveur Google Apps Script (adresse dans config.js). Rien n'est stocké dans le code.
    Chaque action est d'abord enregistrée sur le téléphone (IndexedDB), puis envoyée : sans réseau, rien n'est perdu. */
 const API = window.RS_API || '';
-const APP_VERSION = "1.0.0";
+const APP_VERSION = "1.1.0";
 const FEAT = {reports: false}; // rapports PDF, carnet et Excel : étape 4
 
 /* ---------- référentiels (identiques au serveur) ---------- */
@@ -27,7 +27,7 @@ const ST = {afaire: 'À faire', encours: 'En cours', realise: 'Réalisé'};
 const S = {
   users: [], apts: [], ivs: [], congres: [], frais: [], sent: [], taux: 0, reqPhoto: true,
   me: null, token: null, base: null, queue: [], sentOps: [], fid: {},
-  view: 'home', p: {}, stack: [], q: '', filt: 'all', tab: 'hist', month: null, cong: null, draft: null,
+  view: 'home', p: {}, stack: [], q: '', filt: 'all', tab: 'hist', month: null, cong: null, draft: null, tf: {},
   pick: null, pin: '', pin1: '', step: 'enter', loginMsg: '', busy: false, needLogin: false,
   netDown: false, syncing: false, lastSync: 0, syncErr: '', loaded: false
 };
@@ -85,10 +85,11 @@ const IC={
  flame:'<path d="M12 22a7 7 0 0 0 7-7c0-4-3-6-4-9-1 2-2 3-3 3 0-2-1-4-3-6 0 4-4 7-4 12a7 7 0 0 0 7 7z"/>',smoke:'<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/><path d="M12 3v2M12 19v2"/>',
  leaf:'<path d="M11 20A7 7 0 0 1 4 13c0-6 6-10 16-10 0 10-4 16-10 16"/><path d="M4 21c4-6 7-9 11-11"/>',drop:'<path d="M12 2.7l5.7 5.7a8 8 0 1 1-11.4 0z"/>',
  bolt:'<path d="M13 2L4 14h7l-1 8 9-12h-7z"/>',broom:'<path d="M14 3l7 7M11 6l7 7-5 5c-2 2-6 2-8 0s-2-6 0-8z"/><path d="M5 18l-3 3"/>',
- hammer:'<path d="M15 12l-8.5 8.5a2.1 2.1 0 0 1-3-3L12 9"/><path d="M17.6 15L22 10.6 13.4 2 9 6.4z"/>',user:'<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',check:'<path d="M5 12l5 5 9-10"/>',chat:'<path d="M21 12a8 8 0 0 1-11.6 7.1L4 21l1.9-5.4A8 8 0 1 1 21 12z"/>',file:'<path d="M14 3H6v18h12V7z"/><path d="M14 3v4h4"/>',euro:'<path d="M18 6a7 7 0 1 0 0 12M4 10h10M4 14h10"/>'};
+ hammer:'<path d="M15 12l-8.5 8.5a2.1 2.1 0 0 1-3-3L12 9"/><path d="M17.6 15L22 10.6 13.4 2 9 6.4z"/>',user:'<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',check:'<path d="M5 12l5 5 9-10"/>',chat:'<path d="M21 12a8 8 0 0 1-11.6 7.1L4 21l1.9-5.4A8 8 0 1 1 21 12z"/>',file:'<path d="M14 3H6v18h12V7z"/><path d="M14 3v4h4"/>',down:'<path d="M12 3v12M6 10l6 6 6-6M4 21h16"/>',filter:'<path d="M3 5h18l-7 8v6l-4 2v-8z"/>',folder:'<path d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',cal:'<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>',euro:'<path d="M18 6a7 7 0 1 0 0 12M4 10h10M4 14h10"/>'};
 const ic=(n,s=24)=>`<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${IC[n]}</svg>`;
 const avHTML = (u, sz) => { if (!u) return ''; const st = `width:${sz}px;height:${sz}px;font-size:${Math.round(sz * .4)}px`; return okRef(u.photo) ? `<span class="avi" data-av="${esc(u.photo)}" aria-hidden="true" style="${st}">${esc(ini(u))}</span>` : `<span class="avi" aria-hidden="true" style="${st}">${esc(ini(u))}</span>`; };
-const pic = (k, alt) => okRef(k) ? `<img data-src="${esc(k)}" alt="${esc(alt)}">` : '';
+// photo ou PDF : un clic l'ouvre en grand (visionneuse)
+const pic = (k, alt) => !okRef(k) ? '' : MIME[k] === 'application/pdf' ? pdfTile(k, alt) : `<img data-src="${esc(k)}" alt="${esc(alt)}" role="button" tabindex="0">`;
 
 /* ---------- stockage sur le téléphone (IndexedDB) ---------- */
 const DB = (() => {
@@ -141,14 +142,19 @@ async function compress(file, max = 1600, q = 0.8) {
   } catch (e) { return file; } finally { URL.revokeObjectURL(url); }
 }
 async function keepFile(file, kind) {
-  const isPdf = file.type === 'application/pdf';
-  if (!isPdf && !/^image\//.test(file.type || 'image/')) throw new Error('Format non accepté');
-  const blob = isPdf ? file : await compress(file);
+  const isPdf = file.type === 'application/pdf' || (!file.type && /\.pdf$/i.test(file.name || ''));
+  if (!isPdf && !/^image\//.test(file.type || 'image/')) throw new Error('Format non accepté (photo ou PDF)');
+  // tickets et factures gardés plus nets : ils doivent rester lisibles (et lisibles par la lecture automatique)
+  const tk = kind === 'ticket' || kind === 'facture';
+  const blob = isPdf ? (file.type ? file : new Blob([file], {type: 'application/pdf'})) : await compress(file, tk ? 2400 : 1600, tk ? 0.85 : 0.8);
   if (blob.size > 12 * 1024 * 1024) throw new Error('Fichier trop lourd (12 Mo max)');
-  const cid = uid('ph'); await DB.set('blobs', cid, {blob, mime: isPdf ? 'application/pdf' : (blob.type || 'image/jpeg'), kind, t: Date.now(), name: file.name || ''});
+  const cid = uid('ph'), mime = isPdf ? 'application/pdf' : (blob.type || 'image/jpeg');
+  await DB.set('blobs', cid, {blob, mime, kind, t: Date.now(), name: file.name || ''});
+  MIME['L:' + cid] = mime;
   return 'L:' + cid;
 }
-const URLS = {}, PEND = {}, FAIL = {}, IMGQ = []; let imgBusy = 0, imgIdx = null, idxT = null;
+const URLS = {}, PEND = {}, FAIL = {}, IMGQ = [], MIME = {}; let imgBusy = 0, imgIdx = null, idxT = null;
+const isPdfK = k => MIME[k] === 'application/pdf';
 function idxTouch(fid) { (async () => { try { imgIdx = imgIdx || (await DB.get('kv', 'imgidx')) || {}; imgIdx[fid] = Date.now(); clearTimeout(idxT); idxT = setTimeout(() => DB.set('kv', 'imgidx', imgIdx).catch(() => {}), 3000); } catch (e) {} })(); }
 function srcFor(k) {
   if (URLS[k]) return Promise.resolve(URLS[k]);
@@ -159,7 +165,7 @@ async function resolveSrc(k) {
   const av = k.startsWith('A:'); let key = k.startsWith('A:L:') ? k.slice(2) : k;
   if (key.startsWith('L:')) {
     const cid = key.slice(2);
-    if (!S.fid[cid]) { const b = await DB.get('blobs', cid); return b && b.blob ? URL.createObjectURL(b.blob) : null; }
+    if (!S.fid[cid]) { const b = await DB.get('blobs', cid); if (!b || !b.blob) return null; MIME[k] = b.mime || b.blob.type || 'image/jpeg'; return URL.createObjectURL(b.blob); }
     key = (av ? 'A:' : '') + S.fid[cid];
   }
   let blob = null; const c = await DB.get('img', key); if (c && c.blob) blob = c.blob;
@@ -168,6 +174,7 @@ async function resolveSrc(k) {
     blob = await fetchImg(key); if (!blob) { FAIL[key] = Date.now(); return null; }
   }
   idxTouch(key);
+  MIME[k] = blob.type || 'image/jpeg';
   return URL.createObjectURL(blob);
 }
 function fetchImg(fid) { return new Promise(res => { IMGQ.push({fid, avatar: fid.startsWith('A:'), res}); pump(); }); }
@@ -182,13 +189,104 @@ async function pump() {
   }
 }
 const IO = 'IntersectionObserver' in window ? new IntersectionObserver(es => es.forEach(e => { if (e.isIntersecting) { IO.unobserve(e.target); loadEl(e.target); } }), {rootMargin: '400px'}) : null;
+const pdfTile = (k, alt) => `<span class="pdft" data-src="${esc(k)}" role="button" tabindex="0" aria-label="Ouvrir le PDF (${esc(alt || 'document')})">${ic('file', 30)}<b>PDF</b><small>${esc(alt || '')}</small></span>`;
 function loadEl(el) {
-  if (el.dataset.src) { srcFor(el.dataset.src).then(u => { if (u) el.src = u; else el.classList.add('miss'); }).catch(() => el.classList.add('miss')); }
+  if (el.dataset.src) {
+    const k = el.dataset.src;
+    srcFor(k).then(u => {
+      if (!u) { el.classList.add('miss'); return; }
+      if (isPdfK(k)) { if (el.parentNode) el.outerHTML = pdfTile(k, el.getAttribute('alt')); return; }
+      el.src = u;
+    }).catch(() => el.classList.add('miss'));
+  }
   else if (el.dataset.av) { srcFor('A:' + el.dataset.av).then(u => { if (u) { el.style.backgroundImage = `url("${u}")`; el.classList.add('has'); } }).catch(() => {}); }
 }
 function hydrate(root = document) {
   root.querySelectorAll('img[data-src]:not([src]):not(.miss),[data-av]:not(.has)').forEach(el => { if (el.dataset.seen) return; el.dataset.seen = '1'; if (IO) IO.observe(el); else loadEl(el); });
 }
+
+/* ---------- visionneuse : photo en grand ou PDF (pdf.js, hébergé avec l'appli) ---------- */
+let VW = null, PDFJS = null;
+function pdfLib() {
+  if (!PDFJS) PDFJS = import('./pdf.min.mjs').then(m => { m.GlobalWorkerOptions.workerSrc = 'pdf.worker.min.mjs'; return m; }).catch(e => { PDFJS = null; throw e; });
+  return PDFJS;
+}
+// clic sur une vignette : toutes les vignettes du même bloc (carte, liste de photos) forment la galerie
+function viewerFrom(el) {
+  const box = el.closest('[data-gal]') || el.closest('.card') || el.closest('.sheet') || el.parentNode;
+  const els = [...box.querySelectorAll('[data-src]')].filter(x => !x.classList.contains('miss'));
+  const keys = els.map(x => x.dataset.src), caps = els.map(x => x.getAttribute('alt') || (x.querySelector('small') || {}).textContent || '');
+  openViewer(keys, Math.max(0, els.indexOf(el)), caps);
+}
+function openViewer(keys, idx, caps) {
+  if (!keys.length) return;
+  closeViewer(true);
+  const w = document.createElement('div'); w.className = 'vw'; w.setAttribute('role', 'dialog'); w.setAttribute('aria-modal', 'true'); w.setAttribute('aria-label', 'Visionneuse');
+  w.innerHTML = `<div class="vwbar"><span class="vwc" aria-live="polite"></span><a class="vwb" data-v="dl" aria-label="Télécharger ou partager" title="Télécharger">${ic('down', 22)}</a><button class="vwb" data-v="x" aria-label="Fermer" title="Fermer">${ic('x', 24)}</button></div>
+  <div class="vws"></div>${keys.length > 1 ? `<button class="vwn vp" data-v="p" aria-label="Précédent">${ic('back', 28)}</button><button class="vwn vn" data-v="n" aria-label="Suivant">${ic('back', 28)}</button>` : ''}`;
+  document.body.appendChild(w); document.body.classList.add('vwopen');
+  VW = {w, keys, caps: caps || [], i: idx, tok: 0, z: false};
+  try { history.pushState({rs: 1, vw: 1}, ''); VW.hist = true; } catch (e) {}
+  w.addEventListener('click', e => {
+    const b = e.target.closest('[data-v]');
+    if (b) { const v = b.dataset.v; if (v === 'x') { e.preventDefault(); uiCloseViewer(); } if (v === 'p') vwGo(-1); if (v === 'n') vwGo(1); if (v === 'dl' && !b.getAttribute('href')) e.preventDefault(); return; }
+    const im = e.target.closest('.vwz img');
+    if (im) { const now = Date.now(); if (VW.lastTap && now - VW.lastTap < 320) { vwZoom(e); VW.lastTap = 0; } else VW.lastTap = now; return; }
+    if (e.target.classList.contains('vws') || e.target.classList.contains('vwz')) uiCloseViewer();
+  });
+  let sx = 0, sy = 0, st = 0;
+  w.addEventListener('touchstart', e => { if (e.touches.length !== 1) { st = 0; return; } sx = e.touches[0].clientX; sy = e.touches[0].clientY; st = Date.now(); }, {passive: true});
+  w.addEventListener('touchend', e => { if (!st || VW.z || VW.keys.length < 2) return; const t = e.changedTouches[0], dx = t.clientX - sx, dy = t.clientY - sy; if (Date.now() - st < 700 && Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.5 && !(window.visualViewport && window.visualViewport.scale > 1.05)) vwGo(dx < 0 ? 1 : -1); st = 0; }, {passive: true});
+  vwShow();
+  w.querySelector('[data-v=x]').focus({preventScroll: true});
+}
+function vwGo(d) { if (!VW || VW.keys.length < 2) return; VW.i = (VW.i + d + VW.keys.length) % VW.keys.length; vwShow(); }
+function vwZoom(e) {
+  const z = VW.w.querySelector('.vwz'); if (!z) return; VW.z = !VW.z; z.classList.toggle('on', VW.z);
+  if (VW.z) { const im = z.querySelector('img'), r = im.getBoundingClientRect(); const fx = (e.clientX - r.left) / r.width, fy = (e.clientY - r.top) / r.height; requestAnimationFrame(() => { z.scrollLeft = im.offsetWidth * fx - z.clientWidth / 2; z.scrollTop = im.offsetHeight * fy - z.clientHeight / 2; }); }
+}
+async function vwShow() {
+  const V = VW; if (!V) return; const tok = ++V.tok, k = V.keys[V.i], cap = V.caps[V.i] || '';
+  V.z = false;
+  const stage = V.w.querySelector('.vws'), dl = V.w.querySelector('[data-v=dl]');
+  V.w.querySelector('.vwc').textContent = (cap ? cap + ' · ' : '') + (V.keys.length > 1 ? (V.i + 1) + ' / ' + V.keys.length : '');
+  stage.innerHTML = `<p class="vwmsg">Chargement…</p>`; dl.removeAttribute('href');
+  const u = await srcFor(k).catch(() => null);
+  if (VW !== V || V.tok !== tok) return;
+  if (!u) { stage.innerHTML = `<p class="vwmsg">${navigator.onLine ? 'Ce fichier ne peut pas être affiché pour l\'instant. Réessayez dans un moment.' : 'Pas de réseau : ce fichier n\'est pas encore sur ce téléphone.'}</p>`; return; }
+  const pdf = isPdfK(k), name = (cap || (pdf ? 'document' : 'photo')).replace(/[^\wÀ-ÿ -]+/g, '').trim().replace(/\s+/g, '-') + (pdf ? '.pdf' : '.jpg');
+  dl.href = u; dl.setAttribute('download', name);
+  if (!pdf) { stage.innerHTML = `<div class="vwz"><img src="${u}" alt="${esc(cap || 'Photo')}"></div>`; return; }
+  stage.innerHTML = `<p class="vwmsg">Ouverture du PDF…</p>`;
+  try {
+    const lib = await pdfLib(); const data = await (await fetch(u)).arrayBuffer();
+    const doc = await lib.getDocument({data, isEvalSupported: false}).promise;
+    if (VW !== V || V.tok !== tok) { doc.destroy(); return; }
+    stage.innerHTML = `<div class="vwpdf" tabindex="0" aria-label="PDF, ${doc.numPages} page${doc.numPages > 1 ? 's' : ''}"></div>`;
+    const box = stage.firstChild, W = Math.min(box.clientWidth - 16, 1000), n = Math.min(doc.numPages, 40), dpr = Math.min(window.devicePixelRatio || 1, 2);
+    for (let p = 1; p <= n; p++) {
+      const page = await doc.getPage(p), v1 = page.getViewport({scale: 1}), vp = page.getViewport({scale: W / v1.width * dpr});
+      const c = document.createElement('canvas'); c.width = Math.floor(vp.width); c.height = Math.floor(vp.height); c.style.width = Math.floor(vp.width / dpr) + 'px'; c.setAttribute('aria-label', 'Page ' + p);
+      box.appendChild(c);
+      await page.render({canvasContext: c.getContext('2d'), canvas: c, viewport: vp}).promise;
+      if (VW !== V || V.tok !== tok) { doc.destroy(); return; }
+    }
+    if (doc.numPages > n) box.insertAdjacentHTML('beforeend', `<p class="vwmsg">${doc.numPages - n} pages de plus : utilisez « Télécharger ».</p>`);
+  } catch (e) { if (VW === V && V.tok === tok) stage.innerHTML = `<p class="vwmsg">Ce PDF ne peut pas s'afficher ici.<br>Touchez la flèche en haut pour le télécharger et l'ouvrir.</p>`; }
+}
+function closeViewer(silent) { if (!VW) return; const V = VW; VW = null; V.w.remove(); document.body.classList.remove('vwopen'); if (!silent && V.hist) { try { history.back(); } catch (e) {} } }
+function uiCloseViewer() { if (!VW) return; if (VW.hist) { try { history.back(); return; } catch (e) {} } closeViewer(true); }
+document.addEventListener('click', e => {
+  // une vignette (photo ou PDF) s'ouvre en grand, même posée sur une carte cliquable
+  const t = e.target.closest && e.target.closest('[data-src]');
+  if (!t || t.closest('.vw') || e.target.closest('[data-a=delph]')) return;
+  e.preventDefault(); e.stopPropagation(); viewerFrom(t);
+}, true);
+document.addEventListener('keydown', e => {
+  if (VW) { if (e.key === 'Escape') { e.preventDefault(); uiCloseViewer(); } else if (e.key === 'ArrowLeft') vwGo(-1); else if (e.key === 'ArrowRight') vwGo(1); return; }
+  const t = e.target;
+  if ((e.key === 'Enter' || e.key === ' ') && t && t.matches && t.matches('[data-src][role=button],[role=button][data-a]')) { e.preventDefault(); t.click(); }
+});
 
 /* ---------- données : serveur + actions en attente ---------- */
 function rebuild() {
@@ -227,7 +325,7 @@ function applyOp(op, pend) {
     }
     case 'entDone': {
       const e = ENT.find(x => x[0] === d.item); const a = apt(d.ref);
-      if (!S.ivs.some(i => i.id === d.id)) { const iv = {id: d.id, ref: Number(d.ref), code: 'ENTRETIEN', piece: null, desc: null, en: '', auteur: me, date: d.at.d, heure: d.at.h, urgent: false, statut: 'realise', charge: 'Propriétaire', photos: [], real: {par: me, date: d.at.d, heure: d.at.h, desc: (e ? e[1] : 'Entretien') + ' effectué', en: (e ? e[3] : 'Maintenance') + ' done', photos: d.photos.slice()}, ticket: [], montant: null, minutes: null, tempsPar: '', saisiPar: '', refact: null, wa: false, direct: true, comments: [], nbwa: 0}; mark(iv); S.ivs.push(iv); }
+      if (!S.ivs.some(i => i.id === d.id)) { const iv = {id: d.id, ref: Number(d.ref), code: 'ENTRETIEN', piece: null, desc: null, en: '', auteur: me, date: d.at.d, heure: d.at.h, urgent: false, statut: 'realise', charge: 'Propriétaire', photos: [], real: {par: me, date: d.at.d, heure: d.at.h, desc: (e ? e[1] : 'Entretien') + ' effectué', en: (e ? e[3] : 'Maintenance') + ' done', photos: d.photos.slice()}, ticket: (d.ticket || []).slice(), montant: d.montant ?? null, minutes: null, tempsPar: '', saisiPar: (d.montant != null || (d.ticket || []).length) ? me : '', refact: null, wa: false, direct: true, comments: [], nbwa: 0}; mark(iv); S.ivs.push(iv); }
       if (a) a.info[d.item + '_last'] = d.at.d; break;
     }
     case 'saveApt': { const a = apt(d.ref); if (a) Object.entries(d.fields).forEach(([k, v]) => { if (v === '' || v == null) delete a.info[k]; else a.info[k] = /^k\d$/.test(k) ? Number(v) : v; }); break; }
@@ -269,7 +367,7 @@ async function sendOp(op) {
     case 'createIv': d.iv.photos = await R(d.iv.photos, d.iv.ref, 'avant'); return api('createIv', {iv: d.iv});
     case 'updateIv': if (d.patch.real && d.patch.real.photos) d.patch.real.photos = await R(d.patch.real.photos, op.ref, 'apres'); if (d.patch.ticket) d.patch.ticket = await R(d.patch.ticket, op.ref, 'ticket'); return api('updateIv', {id: d.id, patch: d.patch});
     case 'addComment': return api('addComment', {c: d.c});
-    case 'entDone': d.photos = await R(d.photos, d.ref, 'apres'); return api('entDone', d);
+    case 'entDone': d.photos = await R(d.photos, d.ref, 'apres'); if (d.ticket) d.ticket = await R(d.ticket, d.ref, 'ticket'); return api('entDone', d);
     case 'saveApt': return api('saveApt', d);
     case 'saveSetting': return api('saveSetting', d);
     case 'addFrais': if (d.f.pj) d.f.pj = (await R([d.f.pj], d.f.ref, 'facture'))[0]; return api('addFrais', {f: d.f});
@@ -320,7 +418,7 @@ async function doSync() {
 
 /* ---------- affichage ---------- */
 function toast(t) { const o = document.querySelector('.toast'); if (o) o.remove(); const d = document.createElement('div'); d.className = 'toast'; d.setAttribute('role', 'status'); d.textContent = t; document.body.appendChild(d); setTimeout(() => d.remove(), 3600); }
-function go(v, p = {}) { S.stack.push([S.view, S.p, S.tab]); S.view = v; S.p = p; if (v === 'apt') S.tab = 'hist'; try { history.pushState({rs: 1}, ''); } catch (e) {} render(); window.scrollTo(0, 0); }
+function go(v, p = {}) { S.stack.push([S.view, S.p, S.tab]); S.view = v; S.p = p; if (v === 'apt') { S.tab = 'hist'; if (S.tf.apt) S.tf.apt.lim = {}; } try { history.pushState({rs: 1}, ''); } catch (e) {} render(); window.scrollTo(0, 0); }
 function back() { const b = S.stack.pop(); if (!b) { S.view = 'home'; S.p = {}; } else { [S.view, S.p, S.tab] = b; } render(); }
 function uiBack() { if (S.stack.length) { try { history.back(); return; } catch (e) {} } back(); }
 function root(v) { S.stack = []; S.view = v; S.p = {}; render(); window.scrollTo(0, 0); }
@@ -412,10 +510,10 @@ function costLine(iv) {
   const tk = (iv.ticket || []).length;
   if (isAdmin()) {
     const c = cost(iv);
-    return `<div class="cost"><span>${c == null ? '<span class="unk">Aucun ticket ni temps saisi</span>' : `Fournitures ${eur(iv.montant || 0)} + ${timeTxt(iv)}`}${tk ? ' · ticket joint' : ''}</span><b>${c == null ? '—' : eur(c)}</b><span style="flex-basis:100%">${offert(iv) ? `<span style="color:var(--ok);font-weight:700">Offert</span> · ` : ''}À la charge de : <b>${esc(iv.charge || '—')}</b></span>${refTxt(iv)}</div>`;
+    return `<div class="cost"><span>${c == null ? '<span class="unk">Aucun ticket ni temps saisi</span>' : `Fournitures ${eur(iv.montant || 0)} + ${timeTxt(iv)}`}</span><b>${c == null ? '—' : eur(c)}</b><span style="flex-basis:100%">${offert(iv) ? `<span style="color:var(--ok);font-weight:700">Offert</span> · ` : ''}À la charge de : <b>${esc(iv.charge || '—')}</b></span>${refTxt(iv)}</div>`;
   }
-  if (iv.montant != null || iv.minutes != null) return `<div class="cost"><span>Ticket ${iv.montant != null ? eur(iv.montant) : '—'} · temps ${dur(iv.minutes) || '—'}${iv.saisiPar ? ' · saisi par ' + esc(iv.saisiPar.split(' ')[0]) : ''}${tk ? ' · photo du ticket jointe' : ''}</span></div>`;
-  if (tk) return `<div class="cost"><span>Photo du ticket jointe</span></div>`; return '';
+  if (iv.montant != null || iv.minutes != null) return `<div class="cost"><span>Ticket ${iv.montant != null ? eur(iv.montant) : '—'} · temps ${dur(iv.minutes) || '—'}${iv.saisiPar ? ' · saisi par ' + esc(iv.saisiPar.split(' ')[0]) : ''}</span></div>`;
+  return '';
 }
 function ivCard(iv, tap = true) {
   const st = iv.statut === 'info' ? '' : `<span class="tag s-${iv.statut}">${ST[iv.statut] || ''}</span>`;
@@ -425,14 +523,15 @@ function ivCard(iv, tap = true) {
   const after = real ? (rp.length ? photos(rp, 'Photo après') : `<div class="nophoto">Pas de photo après</div>`) : '';
   const who = iv.direct && real ? real.par : iv.auteur;
   const pend = iv.pending === 'failed' ? '<span class="tag urgt">Envoi refusé</span>' : iv.pending ? '<span class="tag pend">En attente d\'envoi</span>' : '';
-  return `<${tap ? 'button' : 'div'} class="card ${tap ? 'tap' : ''}" ${tap ? `data-a="iv" data-id="${esc(iv.id)}"` : ''}>
+  const tks = (iv.ticket || []).filter(okRef);
+  return `<div class="card ${tap ? 'tap' : ''}" ${tap ? `data-a="iv" data-id="${esc(iv.id)}" role="button" tabindex="0" aria-label="Ouvrir : ${esc(String((iv.direct && real ? real.desc : iv.desc) || '').slice(0, 80))}"` : ''}>
   <div class="ch"><span class="tag c-${iv.code}">${ic(CI[iv.code] || 'info', 14)}${CODEL[iv.code] || iv.code}</span>${st}${iv.urgent ? '<span class="tag urgt">URGENT</span>' : ''}${pend}${iv.code !== 'INFO' && iv.charge ? `<span class="tag c-INFO">${PAYTAG(iv.charge)}</span>` : ''}${tap && S.view !== 'apt' ? `<span class="tag c-INFO">Réf ${iv.ref}</span>` : ''}</div>
   <div class="ttl">${esc(iv.direct && real ? real.desc : iv.desc)}</div>
   <div class="meta">${avHTML(uOf(who), 22)}<span>${esc(who)} · ${esc(iv.piece || 'Pièce non précisée')} · ${fd(iv.date)} ${esc(iv.heure || '')}</span></div>
   ${iv.direct ? photos(rp, 'Photo') : ba ? `<div class="ba"><figure><figcaption>AVANT</figcaption>${before || '<div class="nophoto">Pas de photo</div>'}</figure><figure><figcaption>APRÈS</figcaption>${after}</figure></div>` : before}
   ${real && !iv.direct ? `<div class="done"><b style="color:var(--ok)">Réalisé</b> le ${fd(real.date)} par ${esc(real.par)}${real.desc ? ' : ' + esc(real.desc) : ''}</div>` : ''}
   ${iv.comments.length ? (() => { const c = iv.comments[iv.comments.length - 1]; return `<div class="done" style="display:flex;gap:6px;align-items:flex-start">${ic('chat', 16)}<span>${iv.statut === 'encours' ? '<b style="color:var(--warn)">En cours</b> · ' : ''}<b>${esc(String(c.who).split(' ')[0])}</b> : ${esc(c.t)}${iv.comments.length > 1 ? ` <span class="x">(+${iv.comments.length - 1})</span>` : ''}</span></div>`; })() : ''}
-  ${costLine(iv)}${iv.wa ? '<div class="src">Importé de WhatsApp</div>' : ''}</${tap ? 'button' : 'div'}>`;
+  ${costLine(iv)}${tks.length ? `<div class="tkrow"><span class="lab">${tks.length > 1 ? 'Tickets / factures' : 'Ticket / facture'}</span><div class="ph sm">${tks.map((k, n) => pic(k, tks.length > 1 ? 'Ticket ' + (n + 1) : 'Ticket')).join('')}</div></div>` : ''}${iv.wa ? '<div class="src">Importé de WhatsApp</div>' : ''}</div>`;
 }
 function vApt() {
   const a = apt(S.p.ref); if (!a) { S.view = 'home'; return vHome(); }
@@ -442,9 +541,8 @@ function vApt() {
   let body = '';
   if (S.tab === 'hist') {
     const act = `<div class="acts"><button class="btn p" data-a="new" data-r="${a.ref}">${ic('plus', 20)} Signaler</button>${isAdmin() ? `<button class="btn s" data-a="frais" data-r="${a.ref}">${ic('euro', 20)} Frais annexe</button>` : `<button class="btn s" data-a="tab" data-t="infos">${ic('lock', 20)} Codes &amp; clés</button>`}</div>`;
-    const fl = isAdmin() && fr.length ? fr.map(f => `<div class="card"><div class="ch"><span class="tag c-DEMANDE">FRAIS ANNEXE</span><span class="tag c-INFO">${esc(f.cat)}</span>${f.pending ? '<span class="tag pend">En attente d\'envoi</span>' : ''}</div><div class="ttl">${esc(f.four)}</div><div class="meta">${fd(f.date)}${f.com ? ' · ' + esc(f.com) : ''}</div><div class="cost"><span>À la charge de : <b>${esc(f.charge)}</b>${f.pj ? ' · pièce jointe' : ''}</span><b>${f.montant == null ? '—' : eur(f.montant)}</b></div></div>`).join('') : '';
     const rep = isAdmin() && FEAT.reports ? `<div class="acts"><button class="btn s" data-a="rep" data-k="equipe" data-r="${a.ref}">${ic('send', 20)} Rapport équipe</button><button class="btn s" data-a="rep" data-k="proprio" data-r="${a.ref}">${ic('file', 20)} Rapport propriétaire</button></div><button class="btn s w" data-a="rep" data-k="carnet" data-r="${a.ref}" style="margin:0 0 14px">${ic('sofa', 20)} Carnet d'entretien annuel</button>` : '';
-    body = act + rep + (fl || L.length ? `<div class="cards">${fl}${L.map(iv => ivCard(iv)).join('')}</div>` : '<div class="empty">Aucune intervention pour l\'instant.<br>Le bouton « Signaler » crée la première.</div>');
+    body = act + rep + (fr.length || L.length ? taskBoard('apt', L, {infos: true, frais: isAdmin() ? fr : null}) : '<div class="empty">Aucune intervention pour l\'instant.<br>Le bouton « Signaler » crée la première.</div>');
   } else if (S.tab === 'infos') body = vInfos(a, a.info || {});
   else body = `<h2>Rapports et carnets envoyés</h2>${sent.length ? sent.map(s => `<div class="row"><span><b>${s.kind === 'carnet' ? 'Carnet d\'entretien' : s.kind === 'proprio' ? 'Rapport propriétaire' : 'Rapport équipe'}</b><br><span class="x">${esc(s.per)} · ${esc(s.dest)}</span></span><span class="x">${fd(s.date)}<br>${s.draft ? 'Brouillon dans le Gmail de ' + esc(s.box || '') : 'Envoyé'}</span></div>`).join('') : '<div class="empty">Aucun rapport envoyé pour cet appartement.</div>'}`;
   const head = `<div class="hero"><div class="r">Réf ${a.ref}</div><div class="a">${esc(a.nom ? a.nom + ' · ' : '')}${esc(a.adr || 'Adresse à confirmer')}</div><div class="m">${[etage(a), a.secteur, o ? o + ' tâche' + (o > 1 ? 's' : '') + ' ouverte' + (o > 1 ? 's' : '') : 'Aucune tâche ouverte'].filter(Boolean).map(esc).join(' · ')}</div>${isAdmin() && a.owner ? `<div class="m">Propriétaire (IMO) : ${esc(a.owner)}</div>` : ''}</div>`;
@@ -479,8 +577,10 @@ function vIv() {
 }
 function photoPicker(key) {
   const L = (S.draft && S.draft[key]) || [];
-  return `<div class="pbtn"><label class="btn s">${ic('cam', 20)} Prendre une photo<input class="vis" type="file" accept="image/*" capture="environment" data-ph="${key}"></label><label class="btn s">${ic('img', 20)} Galerie<input class="vis" type="file" accept="image/*" multiple data-ph="${key}"></label></div>
-  ${L.length ? `<div class="phs">${L.map((u, i) => `<div class="th">${pic(u, 'Photo ' + (i + 1))}<button data-a="delph" data-k="${key}" data-i="${i}" aria-label="Retirer la photo ${i + 1}">${ic('x', 16)}</button></div>`).join('')}</div>` : ''}`;
+  const nm = key === 'tk' ? 'Ticket' : 'Photo';
+  // trois façons d'ajouter : appareil photo, galerie, ou fichier PDF (facture, rapport d'entretien…)
+  return `<div class="pbtn p3"><label class="btn s">${ic('cam', 20)} Photo<input class="vis" type="file" accept="image/*" capture="environment" data-ph="${key}"></label><label class="btn s">${ic('img', 20)} Galerie<input class="vis" type="file" accept="image/*" multiple data-ph="${key}"></label><label class="btn s">${ic('file', 20)} PDF<input class="vis" type="file" accept="application/pdf,.pdf,image/*" multiple data-ph="${key}"></label></div>
+  ${L.length ? `<div class="phs" data-gal="1">${L.map((u, i) => `<div class="th">${pic(u, nm + ' ' + (i + 1))}<button data-a="delph" data-k="${key}" data-i="${i}" aria-label="Retirer ${nm.toLowerCase()} ${i + 1}">${ic('x', 16)}</button></div>`).join('')}</div><p class="hint" style="margin-top:4px">Touchez une vignette pour la voir en grand.</p>` : ''}`;
 }
 function micField(id, label, ph, val) { return `<div class="f"><label for="${id}">${label} <span class="opt">(facultatif)</span></label><div class="mic"><textarea class="inp" id="${id}" data-d="${id}" placeholder="${ph}">${esc(val || '')}</textarea><button class="ib" data-a="mic" aria-label="Dicter">${ic('mic')}</button></div></div>`; }
 const newOk = d => !!(d.ref && d.code && (d.av.length || (d.desc || '').trim()) && (d.code === 'INFO' || d.charge));
@@ -499,14 +599,70 @@ function vNew() {
 function vTasks() {
   const sub = S.p.sub || 'list';
   const L = S.ivs.filter(open).sort((x, y) => (y.urgent - x.urgent) || x.date.localeCompare(y.date));
-  const tabs = `<div class="tabs" role="tablist"><button role="tab" data-a="tsub" data-t="list" aria-selected="${sub === 'list'}">À faire (${L.length})</button><button role="tab" data-a="tsub" data-t="tour" aria-selected="${sub === 'tour'}">Tournée de la semaine</button></div>`;
+  const tabs = `<div class="tabs" role="tablist"><button role="tab" data-a="tsub" data-t="list" aria-selected="${sub === 'list'}">Tâches (${L.length} à faire)</button><button role="tab" data-a="tsub" data-t="tour" aria-selected="${sub === 'tour'}">Tournée de la semaine</button></div>`;
   let body = '';
-  if (sub === 'list') body = L.length ? `<div class="cards">${L.map(iv => ivCard(iv)).join('')}</div>` : '<div class="empty">Aucune tâche ouverte.</div>';
+  if (sub === 'list') body = taskBoard('tasks', S.ivs.filter(i => i.code !== 'INFO' && i.statut !== 'info'), {infos: false, frais: null});
   else {
     const g = {}; L.forEach(iv => { const a = apt(iv.ref) || {secteur: ''}; const k = (a.secteur || 'Sans secteur').toLowerCase().replace(/^rue\s+/, '').replace(/[’']/g, "'").trim(); (g[k] = g[k] || {lab: a.secteur || 'Sans secteur', refs: {}}); g[k].refs[iv.ref] = (g[k].refs[iv.ref] || 0) + 1; });
     body = `<p class="sub">Appartements avec une tâche ouverte, regroupés par secteur (colonne « Secteur » du fichier IMO).</p>` + (Object.keys(g).length ? Object.values(g).map(s => `<div class="card"><div class="ttl">${esc(s.lab)}</div>${Object.entries(s.refs).map(([r, n]) => `<button class="apt" data-a="apt" data-r="${r}" style="margin-top:8px"><span class="ref">${r}</span><span class="ad"><b>${esc(apt(+r) ? aname(apt(+r)) : '')}</b></span><span class="pills"><span class="pill o">${n}</span></span></button>`).join('')}</div>`).join('') : '<div class="empty">Aucune tâche ouverte.</div>');
   }
-  return shell(tabs + body, isTech() ? 'Mes tâches' : 'Tâches', `${L.length} ouverte${L.length > 1 ? 's' : ''} · urgentes en premier`);
+  return shell(tabs + body, isTech() ? 'Mes tâches' : 'Tâches', `${L.length} à faire · urgentes en premier`);
+}
+/* ---------- tâches : dossiers « À faire » / « Réalisées » et filtres (urgent, à faire, réalisée, mois, période) ---------- */
+const TF0 = () => ({st: 'all', per: 'all', m: null, from: '', to: '', open: {todo: true}, lim: {}});
+const tfOf = c => S.tf[c] || (S.tf[c] = TF0());
+const PER = [['all', 'Toute période'], ['m0', 'Ce mois-ci'], ['m1', 'Le mois dernier'], ['d90', 'Les 3 derniers mois'], ['y0', 'Cette année'], ['mon', 'Un mois précis…'], ['rng', 'Une période précise…']];
+const ymdOf = d => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+const monthName = (y, m) => new Date(y, m - 1, 15).toLocaleDateString('fr-FR', {month: 'long', year: 'numeric'});
+function perRange(f) {
+  const t = new Date(), y = t.getFullYear(), m = t.getMonth() + 1, ms = (yy, mm) => [yy + '-' + pad(mm) + '-01', yy + '-' + pad(mm) + '-' + pad(new Date(yy, mm, 0).getDate())];
+  switch (f.per) {
+    case 'm0': return ms(y, m);
+    case 'm1': return m === 1 ? ms(y - 1, 12) : ms(y, m - 1);
+    case 'd90': return [ymdOf(new Date(t.getTime() - 90 * 864e5)), td()];
+    case 'y0': return [y + '-01-01', y + '-12-31'];
+    case 'mon': { const [yy, mm] = f.m || [y, m]; return ms(yy, mm); }
+    case 'rng': { if (!f.from && !f.to) return null; let a = f.from || '0000-01-01', b = f.to || '9999-12-31'; if (a > b) [a, b] = [b, a]; return [a, b]; }
+  }
+  return null;
+}
+function perLabel(f) {
+  if (f.per === 'mon') { const t = new Date(), [y, m] = f.m || [t.getFullYear(), t.getMonth() + 1]; return monthName(y, m); }
+  if (f.per === 'rng') { const R = perRange(f); return R ? (f.from && f.to ? 'du ' + fd(R[0]) + ' au ' + fd(R[1]) : f.from ? 'depuis le ' + fd(f.from) : 'jusqu\'au ' + fd(f.to)) : 'toute période'; }
+  return (PER.find(p => p[0] === f.per) || PER[0])[1].toLowerCase();
+}
+function taskBoard(c, items, o) {
+  const f = tfOf(c), R = perRange(f), inR = d => !R || (!!d && d >= R[0] && d <= R[1]);
+  const todo = items.filter(i => open(i) && inR(i.date)).sort((x, y) => (y.urgent - x.urgent) || x.date.localeCompare(y.date) || String(x.heure).localeCompare(String(y.heure)));
+  const done = items.filter(i => i.statut === 'realise' && inR(lastDate(i))).sort((x, y) => (lastDate(y) + (y.real ? y.real.heure : '')).localeCompare(lastDate(x) + (x.real ? x.real.heure : '')));
+  const info = o.infos ? items.filter(i => i.statut === 'info' && inR(i.date)).sort((x, y) => (y.date + y.heure).localeCompare(x.date + x.heure)) : [];
+  const fr = o.frais ? o.frais.filter(x => inR(x.date)).sort((x, y) => String(y.date).localeCompare(String(x.date))) : null;
+  const urg = todo.filter(i => i.urgent);
+  const st = f.st === 'info' && !o.infos ? 'all' : f.st;
+  const chip = (v, lab, n, cls) => `<button class="chip${cls ? ' ' + cls : ''}" data-a="tfst" data-c="${c}" data-v="${v}" aria-pressed="${st === v}">${lab}${n == null ? '' : ` <span class="cnt">${n}</span>`}</button>`;
+  const bar = `<div class="tfbar"><div class="chips tfst" role="group" aria-label="Afficher">${chip('all', 'Tout')}${chip('urg', 'Urgent', urg.length, urg.length ? 'urgc' : '')}${chip('todo', 'À faire', todo.length)}${chip('done', 'Réalisées', done.length)}${o.infos ? chip('info', 'Infos', info.length) : ''}</div>
+  <div class="tfper"><label class="persel">${ic('cal', 18)}<span class="vis">Période</span><select data-tf="per" data-c="${c}">${PER.map(p => `<option value="${p[0]}" ${f.per === p[0] ? 'selected' : ''}>${p[1]}</option>`).join('')}</select></label>
+  ${f.per === 'mon' ? (() => { const t = new Date(), [y, m] = f.m || [t.getFullYear(), t.getMonth() + 1]; return `<div class="mstep"><button class="btn s" data-a="tfmon" data-c="${c}" data-d="-1" aria-label="Mois précédent">‹</button><b>${monthName(y, m)}</b><button class="btn s" data-a="tfmon" data-c="${c}" data-d="1" aria-label="Mois suivant">›</button></div>`; })() : ''}
+  ${f.per === 'rng' ? `<div class="rng"><label>Du<input class="inp" type="date" data-tf="from" data-c="${c}" value="${esc(f.from)}"></label><label>Au<input class="inp" type="date" data-tf="to" data-c="${c}" value="${esc(f.to)}"></label></div>` : ''}
+  ${f.per !== 'all' || st !== 'all' ? `<button class="lnk" data-a="tfreset" data-c="${c}">Tout afficher</button>` : ''}</div></div>`;
+  const folder = (k, lab, icn, list, render, empty) => {
+    const forced = st === k || (st === 'urg' && k === 'todo'), isOpen = forced || !!f.open[k], lim = f.lim[k] || 30, n = list.length;
+    return `<section class="fold${isOpen ? ' on' : ''}${k === 'todo' ? ' todo' : ''}" data-fold="${k}"><button class="foldh" data-a="fold" data-c="${c}" data-k="${k}" aria-expanded="${isOpen}" ${forced ? 'aria-disabled="true"' : ''}>${ic(icn, 20)}<b>${lab}</b><span class="pill${k === 'todo' && n ? ' o' : ''}">${n}</span>${k === 'todo' && urg.length && st !== 'urg' ? `<span class="pill u" title="Urgentes">${urg.length} urgente${urg.length > 1 ? 's' : ''}</span>` : ''}<span class="chev" aria-hidden="true">${ic('back', 18)}</span></button>
+    ${isOpen ? (n ? `<div class="cards">${list.slice(0, lim).map(render).join('')}</div>${n > lim ? `<button class="btn s w more" data-a="tfmore" data-c="${c}" data-k="${k}">Afficher ${Math.min(30, n - lim)} de plus (${n - lim} restante${n - lim > 1 ? 's' : ''})</button>` : ''}` : `<div class="empty">${empty}</div>`) : ''}</section>`;
+  };
+  const per = R ? ' sur la période (' + perLabel(f) + ')' : '';
+  let html = bar;
+  if (st === 'urg') html += folder('todo', 'Urgentes à faire', 'alert', urg, iv => ivCard(iv), 'Aucune tâche urgente à faire' + per + '.');
+  else {
+    if (st === 'all' || st === 'todo') html += folder('todo', 'À faire', 'list', todo, iv => ivCard(iv), 'Aucune tâche à faire' + per + '.');
+    if (st === 'all' || st === 'done') html += folder('done', 'Réalisées', 'check', done, iv => ivCard(iv), 'Aucune tâche réalisée' + per + '.');
+    if (o.infos && (st === 'all' || st === 'info')) html += folder('info', 'Infos et mesures', 'info', info, iv => ivCard(iv), 'Aucune info' + per + '.');
+    if (fr && st === 'all') html += folder('frais', 'Frais annexes', 'euro', fr, fraisCard, 'Aucun frais annexe' + per + '.');
+  }
+  return html;
+}
+function fraisCard(f) {
+  return `<div class="card"><div class="ch"><span class="tag c-DEMANDE">FRAIS ANNEXE</span><span class="tag c-INFO">${esc(f.cat)}</span>${f.pending ? '<span class="tag pend">En attente d\'envoi</span>' : ''}</div><div class="ttl">${esc(f.four)}</div><div class="meta">${fd(f.date)}${f.com ? ' · ' + esc(f.com) : ''}</div><div class="cost"><span>À la charge de : <b>${esc(f.charge)}</b></span><b>${f.montant == null ? '—' : eur(f.montant)}</b></div>${okRef(f.pj) ? `<div class="tkrow" data-gal="1"><span class="lab">Facture</span><div class="ph sm">${pic(f.pj, 'Facture')}</div></div>` : ''}</div>`;
 }
 function inMonth(s, y, m) { return s && s.startsWith(y + '-' + pad(m)); }
 function vDash() {
@@ -581,7 +737,7 @@ function vFrais() {
   <div class="f"><span class="lab">Catégorie</span><div class="seg">${FCAT.map(([c, i]) => `<button data-a="fcat" data-v="${c}" aria-pressed="${d.cat === c}">${ic(i, 18)} ${c}</button>`).join('')}</div></div>
   <div class="f"><label for="fmt">Montant</label><div class="money"><input class="inp" id="fmt" inputmode="decimal" data-d="montant" value="${esc(d.montant)}" placeholder="0"><span>€</span></div></div>
   <div class="f"><span class="lab">À la charge de</span><div class="seg">${CHARGE.map(c => `<button data-a="fch" data-v="${c}" aria-pressed="${d.charge === c}">${c}</button>`).join('')}</div></div>
-  <div class="f"><span class="lab">Facture (PDF ou photo)</span><label class="btn s w">${ic('file', 20)} ${d.pj ? esc(d.pjName || 'Fichier joint') : 'Joindre un fichier'}<input class="vis" type="file" accept="image/*,application/pdf" data-pj="1"></label>${d.pj ? `<button class="lnk" data-a="delpj" style="margin-top:6px">Retirer le fichier</button>` : ''}</div>
+  <div class="f"><span class="lab">Facture (PDF ou photo)</span><label class="btn s w">${ic('file', 20)} ${d.pj ? esc(d.pjName || 'Fichier joint') : 'Joindre la facture'}<input class="vis" type="file" accept="image/*,application/pdf,.pdf" data-pj="1"></label>${d.pj ? `<div class="phs" data-gal="1">${`<div class="th">${pic(d.pj, 'Facture')}</div>`}</div><button class="lnk" data-a="delpj" style="margin-top:6px">Retirer le fichier</button>` : '<p class="hint">Joignez-la en premier : fournisseur, date et montant sont lus automatiquement.</p>'}<div class="ocrbox">${fraisHint(d)}</div></div>
   ${micField('com', 'Commentaire', '', d.com)}
   <button class="btn p w" data-a="fsave" ${ok ? '' : 'disabled'}>Enregistrer le frais</button>
   <p class="hint" id="okhint" style="text-align:center">${ok ? 'Tout est prêt.' : 'Il faut un appartement, un fournisseur, une catégorie et un montant.'}</p>`, 'Frais annexe', 'Jardinier, artisan, ménage…', true);
@@ -650,7 +806,7 @@ function ivSheet(kind) {
     w.querySelector('[data-a=mic]').addEventListener('click', micHint); return;
   }
   const me = S.me.n;
-  S.draft = {ap: [], tk: [], montant: iv.montant ?? '', minutes: iv.minutes, desc: iv.real ? iv.real.desc || '' : '', tp: iv.tempsPar || (isTech() ? FRED() : me), sheet: true};
+  S.draft = {ap: [], tk: [], montant: iv.montant ?? '', mtBase: iv.montant ?? null, minutes: iv.minutes, desc: iv.real ? iv.real.desc || '' : '', tp: iv.tempsPar || (isTech() ? FRED() : me), sheet: true};
   const need = () => S.reqPhoto && !iv.real && !S.draft.ap.length;
   const w = sheet('');
   const draw = () => {
@@ -658,21 +814,24 @@ function ivSheet(kind) {
     w.querySelector('.sheet').innerHTML = `<div class="grab"></div><h2>${iv.real ? 'Compléter' : 'Marquer réalisé'}</h2>
     <div class="f"><span class="lab">Photos « après »${S.reqPhoto && !iv.real ? ' <span class="opt">(obligatoire)</span>' : ''}</span>${photoPicker('ap')}</div>
     ${micField('rdesc', 'Ce qui a été fait', 'ex. Joint refait', d.desc)}
-    <div class="f"><span class="lab">Photo du ticket ou de la facture</span>${photoPicker('tk')}</div>
-    <div class="f"><label for="mt">Montant du ticket</label><div class="money"><input class="inp" id="mt" inputmode="decimal" placeholder="0" value="${esc(d.montant)}"><span>€</span></div><button class="chip" data-s="zero" style="margin-top:8px">Aucun achat : 0 €</button></div>
+    <div class="f"><span class="lab">Ticket ou facture (photo ou PDF)</span>${photoPicker('tk')}<p class="hint">Le montant est lu automatiquement sur le ticket.</p></div>
+    <div class="f"><label for="mt">Montant du ticket</label><div class="money"><input class="inp" id="mt" inputmode="decimal" placeholder="0" value="${esc(d.montant)}"><span>€</span></div><div class="ocrbox">${tkHint(d)}</div><button class="chip" data-s="zero" style="margin-top:8px">Aucun achat : 0 €</button></div>
     ${isTech() ? '' : `<div class="f"><span class="lab">Intervention faite par</span><div class="seg"><button data-s="tp" data-v="${esc(me)}" aria-pressed="${d.tp === me}">${avHTML(S.users.find(u => u.id === S.me.id) || S.me, 22)} Moi</button><button data-s="tp" data-v="${esc(FRED())}" aria-pressed="${d.tp === FRED()}">${avHTML(uOf(FRED()), 22)} Frédéric</button></div><p class="hint">Seul le temps de Frédéric est facturé au propriétaire.</p></div>`}
     <div class="f"><span class="lab">Temps passé</span><div class="seg">${[15, 30, 60, 120].map(m => `<button data-s="min" data-v="${m}" aria-pressed="${d.minutes === m}">${dur(m)}</button>`).join('')}</div><div class="money" style="margin-top:8px"><input class="inp" id="mm" inputmode="numeric" placeholder="Autre durée" value="${d.minutes != null && ![15, 30, 60, 120].includes(d.minutes) ? d.minutes : ''}" aria-label="Autre durée en minutes"><span>min</span></div></div>
     <button class="btn p w" data-s="ok" ${need() ? 'disabled' : ''}>Enregistrer</button>${need() ? '<p class="hint" style="text-align:center">Ajoutez au moins une photo « après » pour passer en Réalisé.</p>' : ''}`;
     hydrate(w);
   };
   draw();
+  tkWatch(S.draft, () => tkUpd(w));
+  w.addEventListener('input', e => { if (e.target.id === 'mt' && S.draft) { S.draft.montant = e.target.value; S.draft.mtManual = e.target.value.trim() !== ''; S.draft.mtAuto = false; tkUpd(w); } });
   const grab = () => { const d = S.draft, q = s => w.querySelector(s); if (q('#rdesc')) d.desc = q('#rdesc').value; if (q('#mt')) d.montant = q('#mt').value; if (q('#mm') && q('#mm').value.trim()) { const v = parseInt(q('#mm').value, 10); if (!isNaN(v)) d.minutes = v; } };
   w.addEventListener('change', e => { if (e.target.dataset.ph) { grab(); addPh(e.target, draw); } });
   w.addEventListener('click', async e => {
     const b = e.target.closest('[data-s],[data-a]'); if (!b) return; const d = S.draft;
-    if (b.dataset.a === 'delph') { grab(); dropPh(d[b.dataset.k].splice(+b.dataset.i, 1)[0]); draw(); return; }
+    if (b.dataset.a === 'delph') { grab(); const x = d[b.dataset.k].splice(+b.dataset.i, 1)[0]; dropPh(x); if (d.tkr) { delete d.tkr[x]; tkApply(d); } draw(); return; }
     if (b.dataset.a === 'mic') { micHint(); return; }
-    if (b.dataset.s === 'zero') { grab(); d.montant = '0'; draw(); return; }
+    if (b.dataset.s === 'zero') { grab(); d.montant = '0'; d.mtManual = true; d.mtAuto = false; draw(); return; }
+    if (b.dataset.s === 'usetk') { grab(); d.mtManual = false; tkApply(d); draw(); return; }
     if (b.dataset.s === 'tp') { grab(); d.tp = b.dataset.v; draw(); return; }
     if (b.dataset.s === 'min') { grab(); d.minutes = +b.dataset.v; draw(); return; }
     if (b.dataset.s === 'ok') {
@@ -697,19 +856,106 @@ function ivSheet(kind) {
   });
 }
 function entSheet(k) {
-  const r = S.p.ref, e = ENT.find(x => x[0] === k); S.draft = {ap: [], sheet: true}; const w = sheet('');
-  const draw = () => { const need = S.reqPhoto && !S.draft.ap.length; w.querySelector('.sheet').innerHTML = `<div class="grab"></div><h2>${esc(e[1])}</h2><p class="sub">Réf ${r} · aujourd'hui</p><div class="f"><span class="lab">Photo « après »${S.reqPhoto ? ' <span class="opt">(obligatoire)</span>' : ''}</span>${photoPicker('ap')}</div><button class="btn p w" data-s="ok" ${need ? 'disabled' : ''}>${ic('check', 20)} Noter comme fait</button>`; hydrate(w); };
+  const r = S.p.ref, e = ENT.find(x => x[0] === k); S.draft = {ap: [], tk: [], montant: '', mtBase: null, sheet: true}; const w = sheet('');
+  const draw = () => { const d = S.draft, need = S.reqPhoto && !d.ap.length; w.querySelector('.sheet').innerHTML = `<div class="grab"></div><h2>${esc(e[1])}</h2><p class="sub">Réf ${r} · aujourd'hui</p>
+    <div class="f"><span class="lab">Photo « après » ou rapport PDF${S.reqPhoto ? ' <span class="opt">(obligatoire)</span>' : ''}</span>${photoPicker('ap')}</div>
+    <div class="f"><span class="lab">Facture ou ticket du prestataire <span class="opt">(facultatif)</span></span>${photoPicker('tk')}<p class="hint">Photo ou PDF : le montant est lu automatiquement.</p></div>
+    <div class="f"><label for="mt">Montant <span class="opt">(facultatif)</span></label><div class="money"><input class="inp" id="mt" inputmode="decimal" placeholder="0" value="${esc(d.montant)}"><span>€</span></div><div class="ocrbox">${tkHint(d)}</div></div>
+    <button class="btn p w" data-s="ok" ${need ? 'disabled' : ''}>${ic('check', 20)} Noter comme fait</button>${need ? '<p class="hint" style="text-align:center">Ajoutez au moins une photo « après » (ou le rapport PDF).</p>' : ''}`; hydrate(w); };
   draw();
-  w.addEventListener('change', ev => { if (ev.target.dataset.ph) addPh(ev.target, draw); });
+  tkWatch(S.draft, () => tkUpd(w));
+  const grab = () => { const mt = w.querySelector('#mt'); if (mt && S.draft) S.draft.montant = mt.value; };
+  w.addEventListener('input', ev => { if (ev.target.id === 'mt' && S.draft) { S.draft.montant = ev.target.value; S.draft.mtManual = ev.target.value.trim() !== ''; S.draft.mtAuto = false; tkUpd(w); } });
+  w.addEventListener('change', ev => { if (ev.target.dataset.ph) { grab(); addPh(ev.target, draw); } });
   w.addEventListener('click', async ev => {
-    const bt = ev.target.closest('[data-s],[data-a]'); if (!bt) return;
-    if (bt.dataset.a === 'delph') { dropPh(S.draft.ap.splice(+bt.dataset.i, 1)[0]); draw(); return; }
+    const bt = ev.target.closest('[data-s],[data-a]'); if (!bt) return; const d = S.draft;
+    if (bt.dataset.a === 'delph') { grab(); const x = d[bt.dataset.k].splice(+bt.dataset.i, 1)[0]; dropPh(x); if (d.tkr) { delete d.tkr[x]; tkApply(d); } draw(); return; }
+    if (bt.dataset.s === 'usetk') { grab(); d.mtManual = false; tkApply(d); draw(); return; }
     if (bt.dataset.s === 'ok') {
-      if (S.reqPhoto && !S.draft.ap.length) { toast('Photo « après » obligatoire'); return; }
-      const photosL = S.draft.ap.slice(); closeSheet(w); S.draft = null;
-      if (await queue('entDone', {ref: r, item: k, id: uid('en'), photos: photosL, at: nowAt()}, r, {label: e[1]})) toast(e[1] + ' noté dans l\'historique');
+      grab(); if (S.reqPhoto && !d.ap.length) { toast('Photo « après » obligatoire'); return; }
+      const m = String(d.montant ?? '').trim(); if (m !== '' && (numOrNull(m) === null || numOrNull(m) < 0)) { toast('Montant invalide'); return; }
+      const photosL = d.ap.slice(), tk = d.tk.slice(); closeSheet(w); S.draft = null;
+      if (await queue('entDone', {ref: r, item: k, id: uid('en'), photos: photosL, ticket: tk, montant: m === '' ? null : numOrNull(m), at: nowAt()}, r, {label: e[1]})) toast(e[1] + ' noté dans l\'historique');
     }
   });
+}
+/* ---------- lecture automatique des tickets et factures (serveur : reconnaissance de texte Google Drive) ---------- */
+async function readTk(key) {
+  if (!String(key).startsWith('L:')) return {err: 'envoye'};
+  let b = null; try { b = await DB.get('blobs', key.slice(2)); } catch (e) {}
+  if (!b || !b.blob) return {err: 'introuvable'};
+  if (!navigator.onLine) return {err: 'net'};
+  try { return await api('readTicket', {mime: b.mime, data: await b64(b.blob)}, 90000); }
+  catch (e) { return {err: e.net ? 'net' : (e.message || 'erreur')}; }
+}
+const tkLine = r => [r.four, r.date ? fd(r.date) : '', r.montant != null ? eur(r.montant) : ''].filter(Boolean).join(' · ');
+const frNum = v => String(Math.round(v * 100) / 100).replace('.', ',');
+function tkWatch(d, upd) {
+  d.tkr = d.tkr || {};
+  d.onTicket = keys => { keys.forEach(k => { d.tkr[k] = 'wait'; readTk(k).then(r => { if (S.draft !== d) return; d.tkr[k] = r; tkApply(d); upd(); }); }); upd(); };
+}
+function tkSum(d) {
+  const L = (d.tk || []).map(k => d.tkr && d.tkr[k]).filter(r => r && r !== 'wait' && !r.err && r.montant != null);
+  return L.length ? Math.round(L.reduce((t, r) => t + r.montant, 0) * 100) / 100 : null;
+}
+// montant proposé = montant déjà saisi avant (s'il y en a un) + montants lus ; jamais écrit par-dessus une saisie à la main
+function tkApply(d) {
+  const t = tkSum(d);
+  d.mtSug = t == null ? null : Math.round(((d.mtBase || 0) + t) * 100) / 100;
+  if (d.mtManual) return;
+  if (d.mtSug != null) { d.montant = frNum(d.mtSug); d.mtAuto = true; }
+  else if (d.mtAuto) { d.montant = d.mtBase != null ? frNum(d.mtBase) : ''; d.mtAuto = false; }
+}
+function tkHint(d) {
+  const keys = (d.tk || []).filter(k => d.tkr && d.tkr[k]); if (!keys.length) return '';
+  const rows = keys.map(k => {
+    const r = d.tkr[k], n = d.tk.length > 1 ? 'Ticket ' + (d.tk.indexOf(k) + 1) + ' : ' : '';
+    if (r === 'wait') return `<li>${n}<span class="spin" aria-hidden="true"></span>lecture du ticket…</li>`;
+    if (r.err) return `<li>${n}${r.err === 'net' ? 'pas de réseau, lecture automatique impossible : saisissez le montant.' : 'lecture automatique impossible : saisissez le montant.'}</li>`;
+    return `<li>${n}${tkLine(r) ? 'lu sur le ticket : <b>' + esc(tkLine(r)) + '</b>' : 'rien de lisible sur ce ticket'}${r.montant == null ? ' — montant non trouvé, à saisir' : r.sur ? '' : ' (montant incertain)'}</li>`;
+  }).join('');
+  const t = tkSum(d); let foot = '';
+  if (t != null) {
+    if (!d.mtManual) foot = `<p>Montant rempli automatiquement${d.mtBase ? ` : ${eur(d.mtBase)} déjà saisi + ${eur(t)}` : ''}. <b>Vérifiez-le</b> avant d'enregistrer.</p>`;
+    else if (numOrNull(d.montant) !== d.mtSug) foot = `<button class="chip" data-s="usetk" type="button">Mettre ${eur(d.mtSug)} (lu sur ${keys.length > 1 ? 'les tickets' : 'le ticket'})</button>`;
+  }
+  return `<div class="ocr" role="status"><ul>${rows}</ul>${foot}</div>`;
+}
+// fenêtre « Réalisé » ou « Entretien » : mise à jour du montant et du message sans redessiner (ce qu'on tape n'est pas perdu)
+function tkUpd(w) {
+  const d = S.draft; if (!d) return;
+  const h = w.querySelector('.ocrbox'); if (h) h.innerHTML = tkHint(d);
+  const mt = w.querySelector('#mt'); if (mt && document.activeElement !== mt && !d.mtManual) mt.value = d.montant ?? '';
+}
+function fraisHint(d) {
+  if (!d.pj || !d.ocr) return '';
+  if (d.ocr === 'wait') return `<div class="ocr" role="status"><span class="spin" aria-hidden="true"></span>Lecture de la facture…</div>`;
+  if (d.ocr.err) return `<div class="ocr" role="status">${d.ocr.err === 'net' ? 'Pas de réseau : lecture automatique impossible, remplissez les champs.' : 'Lecture automatique impossible : remplissez les champs.'}</div>`;
+  const F = {four: 'fournisseur', date: 'date', montant: 'montant', cat: 'catégorie', com: 'n° de facture ou devis'}, set = (d.ocrSet || []).map(k => F[k]);
+  return `<div class="ocr" role="status">${tkLine(d.ocr) ? 'Lu sur la facture : <b>' + esc(tkLine(d.ocr)) + '</b>.' : 'Rien de lisible sur ce fichier.'}${set.length ? ` Rempli automatiquement : ${set.join(', ')}. <b>Vérifiez</b> avant d'enregistrer.` : ''}${d.ocr.montant != null && !d.ocr.sur ? ' Montant incertain.' : ''}</div>`;
+}
+function fraisOcr(d, ref) {
+  d.ocr = 'wait'; d.ocrSet = []; paintFrais();
+  readTk(ref).then(r => {
+    if (S.draft !== d || d.pj !== ref) return;
+    d.ocr = r; const set = [];
+    if (!r.err) {
+      if (r.four && !(d.four || '').trim()) { d.four = r.four; set.push('four'); }
+      if (r.date && !d.dateManual && r.date !== d.date) { d.date = r.date; set.push('date'); }
+      if (r.montant != null && String(d.montant ?? '').trim() === '') { d.montant = frNum(r.montant); set.push('montant'); }
+      if (r.cat && !d.cat) { d.cat = r.cat; set.push('cat'); }
+      if (r.numero && !(d.com || '').trim()) { d.com = (r.piece || 'Facture') + ' n° ' + r.numero; set.push('com'); }
+    }
+    d.ocrSet = set; paintFrais();
+  });
+}
+function paintFrais() {
+  if (S.view !== 'frais' || !S.draft) return; const d = S.draft, ae = document.activeElement;
+  [['fdate', 'date'], ['four', 'four'], ['fmt', 'montant'], ['com', 'com']].forEach(([id, k]) => { const el = document.getElementById(id); if (el && el !== ae && el.value !== String(d[k] ?? '')) el.value = d[k] ?? ''; });
+  A.querySelectorAll('[data-a=fcat]').forEach(b => b.setAttribute('aria-pressed', String(d.cat === b.dataset.v)));
+  const h = A.querySelector('.ocrbox'); if (h) h.innerHTML = fraisHint(d);
+  const b = A.querySelector('[data-a=fsave]'), ok = fraisOk(d); if (b) b.disabled = !ok;
+  const hi = document.getElementById('okhint'); if (hi) hi.textContent = ok ? 'Tout est prêt.' : 'Il faut un appartement, un fournisseur, une catégorie et un montant.';
 }
 function micHint() { toast('Touchez le micro du clavier pour dicter : le texte s\'écrit tout seul.'); }
 async function addPh(input, cb) {
@@ -718,10 +964,12 @@ async function addPh(input, cb) {
   const d = S.draft; d[k] = d[k] || [];
   toast(fs.length > 1 ? 'Préparation des photos…' : 'Préparation de la photo…');
   let bad = 0;
-  for (const f of fs) { try { d[k].push(await keepFile(f, kind)); } catch (e) { bad++; } }
-  if (bad) toast(bad + ' photo' + (bad > 1 ? 's' : '') + ' non enregistrée' + (bad > 1 ? 's' : '') + ' (format ou mémoire du téléphone)');
+  const added = [];
+  for (const f of fs) { try { const r = await keepFile(f, kind); d[k].push(r); added.push(r); } catch (e) { bad++; } }
+  if (bad) toast(bad + ' fichier' + (bad > 1 ? 's' : '') + ' non enregistré' + (bad > 1 ? 's' : '') + ' (photo ou PDF uniquement, ou mémoire du téléphone pleine)');
   else document.querySelector('.toast') && document.querySelector('.toast').remove();
   if (S.draft === d) cb();
+  if (k === 'tk' && added.length && S.draft === d && d.onTicket) d.onTicket(added);
 }
 function dropPh(ref) { if (ref && String(ref).startsWith('L:')) DB.del('blobs', ref.slice(2)).catch(() => {}); }
 
@@ -745,7 +993,7 @@ A.addEventListener('input', e => {
   const t = e.target;
   if (t.id === 'q') { S.q = t.value; const pos = t.selectionStart; render(); const n = document.getElementById('q'); n.focus(); try { n.setSelectionRange(pos, pos); } catch (x) {} }
   if (t.dataset.d && S.draft) {
-    S.draft[t.dataset.d] = t.value;
+    S.draft[t.dataset.d] = t.value; if (t.dataset.d === 'date') S.draft.dateManual = true;
     if (S.view === 'new' || S.view === 'frais') { const b = A.querySelector('[data-a=send],[data-a=fsave]'); if (b) { const ok = S.view === 'new' ? newOk(S.draft) : fraisOk(S.draft); b.disabled = !ok; const h = document.getElementById('okhint'); if (h) h.textContent = ok ? 'Tout est prêt.' : S.view === 'new' ? 'Il faut un appartement, un code et une photo ou une description.' : 'Il faut un appartement, un fournisseur, une catégorie et un montant.'; } }
   }
 });
@@ -754,7 +1002,7 @@ A.addEventListener('change', async e => {
   if (t.dataset.ph) addPh(t, render);
   if (t.dataset.pj && t.files[0] && S.draft) {
     const f = t.files[0]; t.value = '';
-    try { const ref = await keepFile(f, 'facture'); if (S.draft.pj) dropPh(S.draft.pj); S.draft.pj = ref; S.draft.pjName = f.name; render(); }
+    try { const d0 = S.draft, ref = await keepFile(f, 'facture'); if (S.draft !== d0) return; if (d0.pj) dropPh(d0.pj); d0.pj = ref; d0.pjName = f.name; d0.ocr = null; render(); fraisOcr(d0, ref); }
     catch (err) { toast(err.message || 'Fichier non enregistré'); }
   }
   if (t.dataset.info && S.view === 'apt' && isAdmin()) {
@@ -762,6 +1010,12 @@ A.addEventListener('change', async e => {
     if ((a.info[k] || '') === v) return;
     if (t.type === 'date' && v && !/^\d{4}-\d{2}-\d{2}$/.test(v)) { toast('Date invalide'); return; }
     if (await queue('saveApt', {ref: a.ref, fields: {[k]: v}}, a.ref, {render: false})) toast('Fiche enregistrée');
+  }
+  if (t.dataset.tf && t.dataset.c) {
+    const f = tfOf(t.dataset.c), k = t.dataset.tf;
+    if (k === 'per') { f.per = t.value; if (f.per === 'mon' && !f.m) { const n = new Date(); f.m = [n.getFullYear(), n.getMonth() + 1]; } }
+    else if (k === 'from' || k === 'to') { if (t.value && !/^\d{4}-\d{2}-\d{2}$/.test(t.value)) { toast('Date invalide'); return; } f[k] = t.value; }
+    f.lim = {}; render(); return;
   }
   if (t.id === 'taux' && isAdmin()) {
     const v = numOrNull(t.value); if (v === null || v < 0 || v >= 1000) { toast('Taux invalide'); t.value = S.taux; return; }
@@ -801,7 +1055,7 @@ A.addEventListener('click', async e => {
     case 'piece': d.piece = d.piece === b.dataset.v ? null : b.dataset.v; render(); break;
     case 'urg': d.urgent = !d.urgent; render(); break;
     case 'delph': dropPh(d[b.dataset.k].splice(+b.dataset.i, 1)[0]); render(); break;
-    case 'delpj': dropPh(d.pj); d.pj = null; d.pjName = ''; render(); break;
+    case 'delpj': dropPh(d.pj); d.pj = null; d.pjName = ''; d.ocr = null; render(); break;
     case 'mic': micHint(); break;
     case 'send': {
       if (!newOk(d)) break;
@@ -815,6 +1069,11 @@ A.addEventListener('click', async e => {
       break;
     }
     case 'tsub': S.p = {sub: b.dataset.t}; render(); break;
+    case 'tfst': { const f = tfOf(b.dataset.c); f.st = f.st === b.dataset.v && b.dataset.v !== 'all' ? 'all' : b.dataset.v; f.lim = {}; render(); break; }
+    case 'tfmon': { const f = tfOf(b.dataset.c), t = new Date(); let [y, m] = f.m || [t.getFullYear(), t.getMonth() + 1]; m += +b.dataset.d; if (m < 1) { m = 12; y--; } if (m > 12) { m = 1; y++; } f.m = [y, m]; f.lim = {}; render(); break; }
+    case 'tfreset': { const f = tfOf(b.dataset.c); f.st = 'all'; f.per = 'all'; f.from = ''; f.to = ''; f.lim = {}; render(); break; }
+    case 'fold': { if (b.getAttribute('aria-disabled') === 'true') break; const f = tfOf(b.dataset.c); f.open[b.dataset.k] = !f.open[b.dataset.k]; render(); break; }
+    case 'tfmore': { const f = tfOf(b.dataset.c); f.lim[b.dataset.k] = (f.lim[b.dataset.k] || 30) + 30; const y = window.scrollY; render(); window.scrollTo(0, y); break; }
     case 'encours': ivSheet('encours'); break;
     case 'realise': ivSheet('realise'); break;
     case 'charge': { const iv = S.ivs.find(i => i.id === S.p.id); if (!iv || iv.charge === b.dataset.v) break; await queue('updateIv', {id: iv.id, patch: {charge: b.dataset.v}}, iv.ref, {label: 'Qui paie'}); break; }
@@ -846,6 +1105,7 @@ A.addEventListener('click', async e => {
   }
 });
 window.addEventListener('popstate', () => {
+  if (VW) { closeViewer(true); return; }
   const sh = document.querySelector('.sheetbg');
   if (sh) { closeSheet(sh); try { history.pushState({rs: 1}, ''); } catch (e) {} return; }
   if (S.me && S.stack.length) back();

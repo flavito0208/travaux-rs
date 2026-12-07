@@ -1,7 +1,7 @@
 /* Travaux Riviera Secrets : fichiers de l'appli gardés sur le téléphone pour qu'elle s'ouvre sans réseau.
    Les données (serveur Google) ne passent jamais par ce cache. */
-const V = 'rs-travaux-1.0.0';
-const FILES = ['./', 'index.html', 'app.css?v=1.0.0', 'config.js?v=1.0.0', 'app.js?v=1.0.0', 'manifest.webmanifest',
+const V = 'rs-travaux-1.1.0';
+const FILES = ['./', 'index.html', 'app.css?v=1.1.0', 'config.js?v=1.1.0', 'app.js?v=1.1.0', 'manifest.webmanifest',
   'logo-rs.png', 'villa-bg.jpg', 'icon-192.png', 'icon-512.png', 'apple-touch-icon.png', 'favicon-32.png',
   'jost-latin-400-normal.woff2', 'jost-latin-500-normal.woff2', 'jost-latin-600-normal.woff2', 'jost-latin-700-normal.woff2',
   'cormorant-garamond-latin-500-normal.woff2', 'cormorant-garamond-latin-500-italic.woff2', 'cormorant-garamond-latin-600-normal.woff2', 'cormorant-garamond-latin-600-italic.woff2'];
