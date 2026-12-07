@@ -3,7 +3,7 @@
    Données : serveur Google Apps Script (adresse dans config.js). Rien n'est stocké dans le code.
    Chaque action est d'abord enregistrée sur le téléphone (IndexedDB), puis envoyée : sans réseau, rien n'est perdu. */
 const API = window.RS_API || '';
-const APP_VERSION = "1.1.0";
+const APP_VERSION = "1.1.1";
 const FEAT = {reports: false}; // rapports PDF, carnet et Excel : étape 4
 
 /* ---------- référentiels (identiques au serveur) ---------- */
@@ -25,7 +25,7 @@ const ST = {afaire: 'À faire', encours: 'En cours', realise: 'Réalisé'};
 
 /* ---------- état ---------- */
 const S = {
-  users: [], apts: [], ivs: [], congres: [], frais: [], sent: [], taux: 0, reqPhoto: true,
+  users: [], apts: [], ivs: [], congres: [], frais: [], sent: [], trash: [], taux: 0, reqPhoto: true,
   me: null, token: null, base: null, queue: [], sentOps: [], fid: {},
   view: 'home', p: {}, stack: [], q: '', filt: 'all', tab: 'hist', month: null, cong: null, draft: null, tf: {},
   pick: null, pin: '', pin1: '', step: 'enter', loginMsg: '', busy: false, needLogin: false,
@@ -292,7 +292,7 @@ document.addEventListener('keydown', e => {
 function rebuild() {
   const d = S.base ? JSON.parse(JSON.stringify(S.base)) : {};
   S.apts = d.apts || []; S.ivs = d.ivs || []; S.congres = d.congres || []; S.frais = d.frais || []; S.sent = d.sent || [];
-  S.taux = d.taux || 0; S.reqPhoto = d.reqPhoto !== false;
+  S.taux = d.taux || 0; S.reqPhoto = d.reqPhoto !== false; S.trash = d.trash || [];
   if (d.users && d.users.length) S.users = d.users;
   S.sentOps.forEach(op => applyOp(op, false));
   S.queue.forEach(op => applyOp(op, op.failed ? 'failed' : true));
@@ -332,9 +332,16 @@ function applyOp(op, pend) {
     case 'saveSetting': if (d.key === 'taux_horaire_frederic') S.taux = Number(d.value); if (d.key === 'photo_apres_obligatoire') S.reqPhoto = d.value === 'OUI'; break;
     case 'addFrais': if (!S.frais.some(f => f.id === d.f.id)) { const f = Object.assign({refact: null}, d.f, {montant: numOrNull(d.f.montant)}); mark(f); S.frais.push(f); } break;
     case 'setAvatar': { const u = S.users.find(x => x.id === op.uid); if (u) u.photo = 'L:' + d.cid; break; }
+    // corbeille : l'élément disparaît de l'appli (il reste dans la base, restaurable)
+    case 'deleteItem': {
+      if (d.kind === 'iv') S.ivs = S.ivs.filter(i => i.id !== d.id); else S.frais = S.frais.filter(f => f.id !== d.id);
+      S.trash = S.trash.filter(x => x.id !== d.id).concat([{kind: d.kind, id: d.id, ref: d.ref, label: d.label || '', date: d.date || '', d: td(), by: me, pending: pend}]); break;
+    }
+    case 'restoreItem': { const x = S.trash.find(t => t.id === d.id); if (x) { x.restoring = pend || true; } break; }
+    case 'updateFrais': { const f = S.frais.find(x => x.id === d.f.id); if (f) { Object.assign(f, {date: d.f.date, four: d.f.four, cat: d.f.cat, montant: numOrNull(d.f.montant), charge: d.f.charge, com: d.f.com}); if (d.f.pj) f.pj = d.f.pj; mark(f); } break; }
   }
 }
-const OPLAB = {createIv: 'Signalement', updateIv: 'Mise à jour', addComment: 'Commentaire', entDone: 'Entretien', saveApt: 'Fiche', saveSetting: 'Réglage', addFrais: 'Frais annexe', setAvatar: 'Photo de profil'};
+const OPLAB = {createIv: 'Signalement', updateIv: 'Mise à jour', addComment: 'Commentaire', entDone: 'Entretien', saveApt: 'Fiche', saveSetting: 'Réglage', addFrais: 'Frais annexe', setAvatar: 'Photo de profil', deleteItem: 'Suppression', restoreItem: 'Restauration', updateFrais: 'Frais modifié'};
 async function queue(type, data, ref, opts = {}) {
   const op = {type, data, ref: ref || null, label: (opts.label || OPLAB[type]) + (ref ? ' · Réf ' + ref : ''), uid: S.me.id, who: S.me.n, created: Date.now(), tries: 0};
   try { op.seq = await DB.add('outbox', op); }
@@ -346,7 +353,7 @@ async function queue(type, data, ref, opts = {}) {
 }
 async function loadQueue() { try { S.queue = (await DB.all('outbox')) || []; } catch (e) { S.queue = S.queue || []; } }
 async function setBase(b) {
-  const base = {apts: b.apts, ivs: b.ivs, users: b.users, congres: b.congres, reqPhoto: b.reqPhoto, taux: b.taux, frais: b.frais, sent: b.sent, me: b.me};
+  const base = {apts: b.apts, ivs: b.ivs, users: b.users, congres: b.congres, reqPhoto: b.reqPhoto, taux: b.taux, frais: b.frais, sent: b.sent, trash: b.trash, me: b.me};
   S.base = base; if (b.me) S.me = Object.assign({}, S.me, {id: b.me.id, p: b.me.p, n: b.me.n, role: b.me.role, photo: b.me.photo});
   try { await DB.set('kv', 'cache', base); await DB.set('kv', 'session', {token: S.token, me: S.me}); await DB.set('kv', 'users', b.users.map(u => ({id: u.id, p: u.p, n: u.n, role: u.role, photo: u.photo, hasPin: u.hasPin}))); } catch (e) {}
 }
@@ -371,6 +378,9 @@ async function sendOp(op) {
     case 'saveApt': return api('saveApt', d);
     case 'saveSetting': return api('saveSetting', d);
     case 'addFrais': if (d.f.pj) d.f.pj = (await R([d.f.pj], d.f.ref, 'facture'))[0]; return api('addFrais', {f: d.f});
+    case 'updateFrais': if (d.f.pj) d.f.pj = (await R([d.f.pj], d.f.ref, 'facture'))[0]; return api('updateFrais', {f: d.f});
+    case 'deleteItem': return api('deleteItem', {kind: d.kind, id: d.id});
+    case 'restoreItem': return api('restoreItem', {kind: d.kind, id: d.id});
     case 'setAvatar': {
       const b = await DB.get('blobs', d.cid); if (!b) throw new Error('Photo introuvable sur le téléphone');
       const r = await api('setAvatar', {mime: b.mime, data: await b64(b.blob)}, 120000);
@@ -573,8 +583,11 @@ function vIv() {
   const hist = `<h2>Commentaires</h2>${iv.comments.length ? `<div class="card">${iv.comments.map(c => `<div class="row" style="align-items:flex-start"><span style="display:flex;gap:10px">${avHTML(uOf(c.who), 28)}<span><b>${esc(String(c.who).split(' ')[0])}</b> <span class="x">${fd(c.d)}${c.h ? ' ' + esc(c.h) : ''}${c.pending ? ' · en attente d\'envoi' : ''}</span><br>${esc(c.t)}</span></span></div>`).join('')}</div>` : '<p class="sub">Aucun commentaire pour l\'instant.</p>'}
   <div class="f"><label for="cm" class="vis">Nouveau commentaire</label><div class="mic"><textarea class="inp" id="cm" placeholder="Écrire un commentaire…"></textarea><button class="ib" data-a="mic" aria-label="Dicter">${ic('mic')}</button></div></div>
   <button class="btn s w" data-a="addcm">${ic('chat', 20)} Ajouter le commentaire</button>`;
-  return shell(acts + ivCard(iv, false) + adm + hist, `Réf ${a ? a.ref : iv.ref}`, CODEL[iv.code] || '', true);
+  const del = canDelIv(iv) ? `<button class="btn s w del" data-a="ivdel" style="margin-top:22px">${ic('x', 20)} Supprimer ${iv.code === 'INFO' ? 'cette info' : 'ce signalement'}</button><p class="hint">${isAdmin() ? 'Il part dans la corbeille (Réglages) : vous pourrez le restaurer.' : 'Possible tant qu\'il n\'est pas réalisé. Flavio et Melody peuvent le restaurer.'}</p>` : '';
+  return shell(acts + ivCard(iv, false) + adm + hist + del, `Réf ${a ? a.ref : iv.ref}`, CODEL[iv.code] || '', true);
 }
+// suppression : Flavio et Melody tout (sauf ce qui est déjà refacturé) ; un employé seulement son propre signalement pas encore réalisé
+const canDelIv = iv => !iv.refact && (isAdmin() || (!!S.me && iv.auteur === S.me.n && !iv.wa && iv.statut !== 'realise'));
 function photoPicker(key) {
   const L = (S.draft && S.draft[key]) || [];
   const nm = key === 'tk' ? 'Ticket' : 'Photo';
@@ -662,7 +675,18 @@ function taskBoard(c, items, o) {
   return html;
 }
 function fraisCard(f) {
-  return `<div class="card"><div class="ch"><span class="tag c-DEMANDE">FRAIS ANNEXE</span><span class="tag c-INFO">${esc(f.cat)}</span>${f.pending ? '<span class="tag pend">En attente d\'envoi</span>' : ''}</div><div class="ttl">${esc(f.four)}</div><div class="meta">${fd(f.date)}${f.com ? ' · ' + esc(f.com) : ''}</div><div class="cost"><span>À la charge de : <b>${esc(f.charge)}</b></span><b>${f.montant == null ? '—' : eur(f.montant)}</b></div>${okRef(f.pj) ? `<div class="tkrow" data-gal="1"><span class="lab">Facture</span><div class="ph sm">${pic(f.pj, 'Facture')}</div></div>` : ''}</div>`;
+  return `<div class="card tap" data-a="fr" data-id="${esc(f.id)}" role="button" tabindex="0" aria-label="Ouvrir le frais ${esc(f.four)}"><div class="ch"><span class="tag c-DEMANDE">FRAIS ANNEXE</span><span class="tag c-INFO">${esc(f.cat)}</span>${f.pending ? '<span class="tag pend">En attente d\'envoi</span>' : ''}</div><div class="ttl">${esc(f.four)}</div><div class="meta">${fd(f.date)}${f.com ? ' · ' + esc(f.com) : ''}</div><div class="cost"><span>À la charge de : <b>${esc(f.charge)}</b></span><b>${f.montant == null ? '—' : eur(f.montant)}</b></div>${okRef(f.pj) ? `<div class="tkrow" data-gal="1"><span class="lab">Facture</span><div class="ph sm">${pic(f.pj, 'Facture')}</div></div>` : ''}</div>`;
+}
+function vFraisD() {
+  const f = S.frais.find(x => x.id === S.p.id); if (!f) { S.view = 'home'; return vHome(); }
+  const a = apt(f.ref), row = (l, v) => `<dt>${l}</dt><dd>${v}</dd>`;
+  const locked = !!f.refact;
+  return shell(`<div class="card"><div class="ch"><span class="tag c-DEMANDE">FRAIS ANNEXE</span><span class="tag c-INFO">${esc(f.cat)}</span>${f.pending ? '<span class="tag pend">En attente d\'envoi</span>' : ''}</div>
+  <div class="ttl" style="font-size:20px">${esc(f.four)}</div>
+  <div style="font-family:var(--serif);font-size:38px;font-weight:600;line-height:1.1;margin:6px 0">${f.montant == null ? '—' : eur(f.montant)}</div>
+  <dl class="info">${row('Appartement', a ? `Réf ${a.ref} · ${esc(aname(a))}` : 'Réf ' + f.ref)}${row('Date', fd(f.date))}${row('Catégorie', esc(f.cat))}${row('À la charge de', `<b>${esc(f.charge)}</b>${f.charge !== 'Propriétaire' ? ' (rien n\'est facturé au propriétaire)' : ''}`)}${row('Commentaire', f.com ? esc(f.com) : '<span class="unk">Aucun</span>')}${row('Refacturé', f.refact ? 'Oui, rapport du ' + fd(f.refact.date) : 'Pas encore')}</dl>
+  ${okRef(f.pj) ? `<div class="tkrow" data-gal="1"><span class="lab">Facture</span><div class="ph">${pic(f.pj, 'Facture')}</div><p class="hint">Touchez la facture pour la voir en grand.</p></div>` : '<p class="hint">Aucune facture jointe.</p>'}</div>
+  ${locked ? '<p class="hint">Déjà refacturé dans un rapport envoyé : ni modification ni suppression possibles.</p>' : `<div class="acts"><button class="btn s" data-a="fedit">${ic('file', 20)} Modifier</button><button class="btn s del" data-a="fdel">${ic('x', 20)} Supprimer</button></div>`}`, 'Frais annexe', a ? 'Réf ' + a.ref : '', true);
 }
 function inMonth(s, y, m) { return s && s.startsWith(y + '-' + pad(m)); }
 function vDash() {
@@ -726,21 +750,22 @@ function vSettings() {
   <h2>Règles</h2><div class="card"><button class="urgsw okc" role="switch" aria-checked="${S.reqPhoto}" data-a="reqph"><span><b>Photo « après » obligatoire</b><br><span class="hint" style="margin:0">Pour passer une tâche en Réalisé ou noter un entretien</span></span><span class="knob"></span></button></div>
   <h2>Alertes</h2><div class="card">${[['Urgence', 'E-mail immédiat à Flavio et Melody'], ['Dimanche soir', 'E-mail : tâches de plus de 3 jours et interventions sans ticket (Flavio) ; liste et tournée (Frédéric)'], ['Entretien', '30 jours avant chaque échéance : clim, nettoyage clim, canapé / chaises, chaudière, détecteurs'], ['Congrès', '30 jours avant : appartements avec un problème ouvert'], ['Tous les 3 mois', 'Appartements sans aucune activité'], ['Chaque mois', 'Résumé par e-mail direct à Flavio et Melody'], ['Fin d\'année', 'Bilan des frais par propriétaire pour Melody'], ['Chaque semaine', 'Claude cherche les factures prestataires dans Gmail']].map(([a, b]) => `<div class="row"><span><b>${a}</b><br><span class="x">${b}</span></span></div>`).join('')}</div>
   <h2>Congrès</h2><div class="card">${S.congres.map(c => `<div class="row"><span><b>${esc(c[0])}</b>${c[3] ? `<br><span class="x">${esc(c[3])}</span>` : ''}</span><span class="x" style="white-space:nowrap">${fd(c[1]).slice(0, 5)} → ${fd(c[2])}</span></div>`).join('')}<p class="hint">Liste tenue dans l'onglet « Congrès » de la base.</p></div>
+  <h2>Corbeille</h2><div class="card">${S.trash.length ? S.trash.slice().sort((x, y) => String(y.d).localeCompare(String(x.d))).map(x => `<div class="row"><span><b>Réf ${x.ref}</b> · ${x.kind === 'frais' ? 'Frais annexe' : 'Signalement'}<br><span class="x">${esc(x.label)}${x.date ? ' · du ' + fd(x.date) : ''}<br>Supprimé le ${fd(x.d)}${x.by ? ' par ' + esc(String(x.by).split(' ')[0]) : ''}${x.pending ? ' · en attente d\'envoi' : ''}</span></span>${x.restoring ? '<span class="x">Restauration…</span>' : `<button class="btn s" data-a="restore" data-k="${x.kind}" data-id="${esc(x.id)}" style="min-height:44px">Restaurer</button>`}</div>`).join('') : '<p class="x" style="margin:0">La corbeille est vide.</p>'}<p class="hint">Un élément supprimé disparaît de l'appli et des totaux, mais reste dans la base : il peut être restauré ici.</p></div>
   <h2>Appartements</h2><div class="card"><p class="x" style="margin:0">${S.apts.length} appartements suivis (onglet « Appartements » de la base).</p></div>
   <p class="hint" style="text-align:center">Version ${APP_VERSION}</p>`, 'Réglages', 'Flavio et Melody', false);
 }
 function vFrais() {
   const d = S.draft; const a = d.ref ? apt(d.ref) : null; const ok = fraisOk(d);
-  return shell(`<div class="f"><span class="lab">Appartement</span><button class="picker" data-a="pickapt">${a ? `<b>${a.ref}</b><span>${esc(aname(a))}</span>` : `<b style="font-size:17px;color:var(--bd)">Choisir l'appartement</b>`}</button></div>
+  return shell(`<div class="f"><span class="lab">Appartement</span><button class="picker" data-a="pickapt" ${d.edit ? 'disabled' : ''}>${a ? `<b>${a.ref}</b><span>${esc(aname(a))}</span>` : `<b style="font-size:17px;color:var(--bd)">Choisir l'appartement</b>`}</button></div>
   <div class="f"><label for="fdate">Date</label><input class="inp" type="date" id="fdate" data-d="date" value="${esc(d.date)}"></div>
   <div class="f"><label for="four">Fournisseur</label><input class="inp" id="four" data-d="four" value="${esc(d.four || '')}" placeholder="Nom de l'entreprise" autocomplete="off"></div>
   <div class="f"><span class="lab">Catégorie</span><div class="seg">${FCAT.map(([c, i]) => `<button data-a="fcat" data-v="${c}" aria-pressed="${d.cat === c}">${ic(i, 18)} ${c}</button>`).join('')}</div></div>
   <div class="f"><label for="fmt">Montant</label><div class="money"><input class="inp" id="fmt" inputmode="decimal" data-d="montant" value="${esc(d.montant)}" placeholder="0"><span>€</span></div></div>
   <div class="f"><span class="lab">À la charge de</span><div class="seg">${CHARGE.map(c => `<button data-a="fch" data-v="${c}" aria-pressed="${d.charge === c}">${c}</button>`).join('')}</div></div>
-  <div class="f"><span class="lab">Facture (PDF ou photo)</span><label class="btn s w">${ic('file', 20)} ${d.pj ? esc(d.pjName || 'Fichier joint') : 'Joindre la facture'}<input class="vis" type="file" accept="image/*,application/pdf,.pdf" data-pj="1"></label>${d.pj ? `<div class="phs" data-gal="1">${`<div class="th">${pic(d.pj, 'Facture')}</div>`}</div><button class="lnk" data-a="delpj" style="margin-top:6px">Retirer le fichier</button>` : '<p class="hint">Joignez-la en premier : fournisseur, date et montant sont lus automatiquement.</p>'}<div class="ocrbox">${fraisHint(d)}</div></div>
+  <div class="f"><span class="lab">Facture (PDF ou photo)</span>${!d.pj && okRef(d.pjOld) ? `<div class="phs" data-gal="1"><div class="th">${pic(d.pjOld, 'Facture')}</div></div><p class="hint" style="margin-bottom:8px">Facture actuelle. Pour la changer, joignez-en une autre.</p>` : ''}<label class="btn s w">${ic('file', 20)} ${d.pj ? esc(d.pjName || 'Fichier joint') : d.pjOld ? 'Remplacer la facture' : 'Joindre la facture'}<input class="vis" type="file" accept="image/*,application/pdf,.pdf" data-pj="1"></label>${d.pj ? `<div class="phs" data-gal="1">${`<div class="th">${pic(d.pj, 'Facture')}</div>`}</div><button class="lnk" data-a="delpj" style="margin-top:6px">Retirer le fichier</button>` : '<p class="hint">Joignez-la en premier : fournisseur, date et montant sont lus automatiquement.</p>'}<div class="ocrbox">${fraisHint(d)}</div></div>
   ${micField('com', 'Commentaire', '', d.com)}
-  <button class="btn p w" data-a="fsave" ${ok ? '' : 'disabled'}>Enregistrer le frais</button>
-  <p class="hint" id="okhint" style="text-align:center">${ok ? 'Tout est prêt.' : 'Il faut un appartement, un fournisseur, une catégorie et un montant.'}</p>`, 'Frais annexe', 'Jardinier, artisan, ménage…', true);
+  <button class="btn p w" data-a="fsave" ${ok ? '' : 'disabled'}>${d.edit ? 'Enregistrer les modifications' : 'Enregistrer le frais'}</button>
+  <p class="hint" id="okhint" style="text-align:center">${ok ? 'Tout est prêt.' : 'Il faut un appartement, un fournisseur, une catégorie et un montant.'}</p>`, d.edit ? 'Modifier le frais' : 'Frais annexe', 'Jardinier, artisan, ménage…', true);
 }
 const fraisOk = d => { const m = numOrNull(d.montant); return !!(d.ref && d.cat && (d.four || '').trim() && m !== null && m >= 0 && /^\d{4}-\d{2}-\d{2}$/.test(d.date || '')); };
 
@@ -979,9 +1004,9 @@ function render() {
   A.classList.toggle('out', !S.me || S.needLogin);
   if (!S.me || S.needLogin) { A.innerHTML = vLogin(); hydrate(A); return; }
   if (!S.loaded && !S.apts.length) { A.innerHTML = loadingView(); return; }
-  if ((S.view === 'dash' || S.view === 'settings' || S.view === 'refact') && !isAdmin()) S.view = 'home';
+  if ((S.view === 'dash' || S.view === 'settings' || S.view === 'refact' || S.view === 'fdet') && !isAdmin()) S.view = 'home';
   if ((S.view === 'new' || S.view === 'frais') && !S.draft) S.view = 'home';
-  const V = {home: vHome, apt: vApt, iv: vIv, new: vNew, tasks: vTasks, dash: vDash, settings: vSettings, frais: vFrais, refact: vRefact}[S.view] || vHome;
+  const V = {home: vHome, apt: vApt, iv: vIv, new: vNew, tasks: vTasks, dash: vDash, settings: vSettings, frais: vFrais, refact: vRefact, fdet: vFraisD}[S.view] || vHome;
   A.innerHTML = V(); hydrate(A);
 }
 function softRender() {
@@ -1083,13 +1108,38 @@ A.addEventListener('click', async e => {
     case 'fch': d.charge = b.dataset.v; render(); break;
     case 'fsave': {
       if (!fraisOk(d)) { toast('Vérifiez le montant et la date'); break; }
-      const f = {id: uid('fr'), ref: d.ref, date: d.date, four: d.four.trim(), cat: d.cat, montant: numOrNull(d.montant), charge: d.charge, pj: d.pj || null, com: (d.com || '').trim()};
+      const f = {id: d.edit || uid('fr'), ref: d.ref, date: d.date, four: d.four.trim(), cat: d.cat, montant: numOrNull(d.montant), charge: d.charge, pj: d.pj || null, com: (d.com || '').trim()};
       b.disabled = true;
+      if (d.edit) {
+        if (await queue('updateFrais', {f}, d.ref, {render: false})) { const r = d.ref; S.draft = null; S.stack = []; S.view = 'apt'; S.p = {ref: r}; S.tab = 'hist'; render(); window.scrollTo(0, 0); toast('Frais modifié'); }
+        else b.disabled = false;
+        break;
+      }
       if (await queue('addFrais', {f}, d.ref, {render: false})) { const r = d.ref; S.draft = null; S.stack = []; S.view = 'apt'; S.p = {ref: r}; S.tab = 'hist'; render(); window.scrollTo(0, 0); toast('Frais enregistré' + (f.pj ? ', facture rangée dans Drive' : '')); }
       else b.disabled = false;
       break;
     }
     case 'refact': go('refact'); break;
+    case 'fr': go('fdet', {id: b.dataset.id}); break;
+    case 'fedit': {
+      const f = S.frais.find(x => x.id === S.p.id); if (!f) break;
+      S.draft = {edit: f.id, ref: f.ref, date: f.date, four: f.four || '', cat: f.cat, montant: f.montant == null ? '' : String(f.montant).replace('.', ','), charge: f.charge, pj: null, pjName: '', pjOld: f.pj, com: f.com || '', dateManual: true};
+      go('frais'); break;
+    }
+    case 'fdel': {
+      const f = S.frais.find(x => x.id === S.p.id); if (!f) break;
+      confirmSheet('Supprimer ce frais ?', `« ${f.four}, ${f.montant == null ? 'sans montant' : eur(f.montant)} » disparaît de l'appli et des totaux. Il reste dans la corbeille (Réglages), d'où vous pourrez le restaurer.`, 'Supprimer', async () => {
+        if (await queue('deleteItem', {kind: 'frais', id: f.id, ref: f.ref, label: f.four + ' · ' + f.cat + (f.montant == null ? '' : ' · ' + eur(f.montant)), date: f.date}, f.ref, {render: false})) { S.stack = []; S.view = 'apt'; S.p = {ref: f.ref}; S.tab = 'hist'; render(); toast('Frais supprimé (dans la corbeille)'); }
+      }); break;
+    }
+    case 'ivdel': {
+      const iv = S.ivs.find(i => i.id === S.p.id); if (!iv || !canDelIv(iv)) break;
+      const t = (iv.direct && iv.real ? iv.real.desc : iv.desc) || CODEL[iv.code];
+      confirmSheet(iv.code === 'INFO' ? 'Supprimer cette info ?' : 'Supprimer ce signalement ?', `« ${t} » disparaît de l'appli et des totaux. ${isAdmin() ? 'Il reste dans la corbeille (Réglages), d\'où vous pourrez le restaurer.' : 'Flavio et Melody peuvent le restaurer si besoin.'}`, 'Supprimer', async () => {
+        if (await queue('deleteItem', {kind: 'iv', id: iv.id, ref: iv.ref, label: t, date: iv.date}, iv.ref, {render: false})) { S.stack = []; S.view = 'apt'; S.p = {ref: iv.ref}; S.tab = 'hist'; render(); toast('Supprimé' + (isAdmin() ? ' (dans la corbeille)' : '')); }
+      }); break;
+    }
+    case 'restore': { if (!isAdmin()) break; if (await queue('restoreItem', {kind: b.dataset.k, id: b.dataset.id}, null, {label: 'Restauration'})) toast('Restauré : il réapparaît après l\'envoi'); break; }
     case 'cong': S.cong = +b.dataset.i; render(); break;
     case 'reqph': { const v = S.reqPhoto ? 'NON' : 'OUI'; await queue('saveSetting', {key: 'photo_apres_obligatoire', value: v}, null, {label: 'Photo après obligatoire'}); break; }
     case 'resetpin': { const u = S.users.find(x => x.id === b.dataset.id); if (!u) break; confirmSheet('Réinitialiser le code', `${u.n} choisira un nouveau code à sa prochaine connexion. Ses sessions ouvertes restent actives.`, 'Réinitialiser', async () => { try { await api('resetPin', {id: u.id}); toast('Code réinitialisé'); sync(); } catch (err) { toast(err.net ? 'Pas de réseau : réessayez plus tard' : err.message); } }); break; }

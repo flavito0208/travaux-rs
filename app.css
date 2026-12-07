@@ -342,3 +342,7 @@ body.vwopen{overflow:hidden}
 .foldh:focus-visible{outline:3px solid var(--brand);outline-offset:2px}
 .btn.more{margin:2px 0 6px}
 @media (min-width:900px){.tfbar{max-width:900px}.fold .cards{margin-bottom:6px}}
+
+/* 1.1.1 : suppression (corbeille), détail des frais */
+.btn.del{color:var(--urg);border-color:color-mix(in srgb,var(--urg) 45%,var(--line))}
+.picker:disabled{opacity:.75;cursor:default}
